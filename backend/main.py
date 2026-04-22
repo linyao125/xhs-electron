@@ -15,6 +15,7 @@ from backend.api.competitor import router as competitor_router
 from backend.api.screenshots import router as screenshots_router
 from backend.api.knowledge import router as knowledge_router
 from backend.api.memory import router as memory_router, AccountMemory
+from backend.api.chat import router as chat_router, ChatMessage
 from backend.models.database import Base
 
 
@@ -36,7 +37,7 @@ if settings.ALLOWED_IPS:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "app://.", "file://"],
+    allow_origins=settings.CORS_ORIGINS_LIST + ["app://.", "file://"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -52,6 +53,7 @@ app.include_router(competitor_router, prefix="/api")
 app.include_router(screenshots_router, prefix="/api")
 app.include_router(knowledge_router, prefix="/api")
 app.include_router(memory_router, prefix="/api")
+app.include_router(chat_router, prefix="/api")
 
 
 @app.websocket("/ws")

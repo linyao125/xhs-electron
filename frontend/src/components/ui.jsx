@@ -143,17 +143,18 @@ export function Table({ cols, rows, onRow }) {
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────────
-export function Modal({ open, onClose, title, children, width = 480 }) {
+export function Modal({ open, onClose, title, children, width = 480, closeOnOverlay = true }) {
   if (!open) return null
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)",
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)",
       display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000,
-    }} onClick={onClose}>
+    }} onClick={closeOnOverlay ? onClose : undefined}>
       <div style={{
-        background: "var(--color-background-primary)",
+        background: "#ffffff",
         borderRadius: 14, padding: 24, width, maxWidth: "90vw",
-        boxShadow: "0 8px 32px rgba(0,0,0,0.15)",
+        boxShadow: "0 8px 32px rgba(0,0,0,0.3)",
+        color: "#1a1a1a",
       }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 20 }}>
           <h3 style={{ margin: 0, fontSize: 15, fontWeight: 500 }}>{title}</h3>

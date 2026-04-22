@@ -1,15 +1,11 @@
 from pydantic_settings import BaseSettings
-from typing import Optional
-import secrets
+from typing import List
 
 
 class Settings(BaseSettings):
-    # 应用
     APP_NAME: str = "小红书投流助手"
     DEBUG: bool = False
-    SECRET_KEY: str = secrets.token_hex(32)
 
-    # 数据库（云服务器 PostgreSQL）
     POSTGRES_USER: str = "xhs_user"
     POSTGRES_PASSWORD: str = ""
     POSTGRES_HOST: str = "localhost"
@@ -21,38 +17,31 @@ class Settings(BaseSettings):
         return (
             f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+            f"?ssl=disable"
         )
 
-    # 本地 Ollama（你的本地机器暴露的地址）
+    ENCRYPTION_KEY: str = ""
+    FIELD_ENCRYPTION_KEY: str = ""
+    ALLOWED_IPS: str = ""
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_MODEL: str = "gemma4"
-    # 如果本地机器通过内网穿透/公网访问，改成对应地址
-    # OLLAMA_BASE_URL: str = "http://你的本地IP:11434"
+    OLLAMA_MODEL: str = "gemma3:4b"
+    BALANCE_CHECK_INTERVAL: int = 300
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+    SCREENSHOT_DIR: str = ""
 
-    # 密码加密
-    ENCRYPTION_KEY: str = ""  # 32字节hex，用于加密账户密码
+    @property
+    def ALLOWED_IPS_LIST(self) -> list:
+        if not self.ALLOWED_IPS:
+            return []
+        return [ip.strip() for ip in self.ALLOWED_IPS.split(",") if ip.strip()]
 
-    # 告警轮询间隔（秒）
-    BALANCE_CHECK_INTERVAL: int = 300  # 5分钟
-
-    # 允许的跨域来源
-    CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    @property
+    def CORS_ORIGINS_LIST(self) -> list:
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     class Config:
-        env_file = ".env"
+        env_file = "backend/.env"
         env_file_encoding = "utf-8"
 
 
 settings = Settings()
-
-    # 字段加密密钥（与账户密码加密用不同的key，增加安全性）
-    FIELD_ENCRYPTION_KEY: str = ""
-
-    # IP白名单（逗号分隔，空=不限制）
-    ALLOWED_IPS: list[str] = []
-
-    @property
-    def ALLOWED_IPS_LIST(self) -> list[str]:
-        if isinstance(self.ALLOWED_IPS, str):
-            return [ip.strip() for ip in self.ALLOWED_IPS.split(",") if ip.strip()]
-        return self.ALLOWED_IPS
