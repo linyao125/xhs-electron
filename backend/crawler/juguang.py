@@ -1,27 +1,29 @@
 """
-聚光平台爬虫
-注意：小红书页面结构会变动，选择器需要根据实际页面调整
-此文件提供完整框架，选择器部分标注了 [需适配] 标记
+聚光平台爬虫 - Playwright响应拦截版
+不伪造请求，只监听浏览器真实API响应
 """
-from playwright.async_api import async_playwright, Page, BrowserContext
-from typing import Optional
 import asyncio
 import json
+from datetime import datetime
+from typing import Optional
+from playwright.async_api import async_playwright, Page, BrowserContext
 
 
 class JuguangCrawler:
-    BASE_URL = "https://ad.xiaohongshu.com"  # 聚光平台
+    BASE = "https://ad.xiaohongshu.com"
+    LOGIN_URL = "https://ad.xiaohongshu.com"
 
     def __init__(self, headless: bool = True):
         self.headless = headless
-        self._playwright = None
+        self._pw = None
         self._browser = None
         self._context: Optional[BrowserContext] = None
         self._page: Optional[Page] = None
+        self._captured = {}
 
     async def __aenter__(self):
-        self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(
+        self._pw = await async_playwright().start()
+        self._browser = await self._pw.chromium.launch(
             headless=self.headless,
             args=["--no-sandbox", "--disable-setuid-sandbox",
                   "--disable-blink-features=AutomationControlled"],
@@ -29,208 +31,243 @@ class JuguangCrawler:
         self._context = await self._browser.new_context(
             viewport={"width": 1440, "height": 900},
             user_agent=(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
+                "Chrome/123.0.0.0 Safari/537.36"
             ),
             locale="zh-CN",
         )
         self._page = await self._context.new_page()
+        self._setup_intercept()
         return self
 
-    async def __aexit__(self, *args):
+    async def __aexit__(self, *_):
         if self._context:
             await self._context.close()
         if self._browser:
             await self._browser.close()
-        if self._playwright:
-            await self._playwright.stop()
+        if self._pw:
+            await self._pw.stop()
 
-    async def restore_session(self, cookie_data: list) -> bool:
-        """尝试复用已保存的Cookie"""
-        try:
-            await self._context.add_cookies(cookie_data)
-            await self._page.goto(self.BASE_URL, wait_until="networkidle", timeout=30000)
-            # [需适配] 判断是否登录成功的标志元素
-            is_logged = await self._page.locator(".account-info, .user-avatar").count() > 0
-            return is_logged
-        except Exception:
-            return False
-
-    async def login(self, username: str, password: str) -> bool:
-        """账号密码登录"""
-        try:
-            await self._page.goto(f"{self.BASE_URL}/login", wait_until="networkidle", timeout=30000)
-            await asyncio.sleep(2)
-
-            # [需适配] 根据实际登录页面调整选择器
-            # 切换到账号密码登录tab（如果有）
-            pwd_tab = self._page.locator("text=密码登录, text=账号登录").first
-            if await pwd_tab.count() > 0:
-                await pwd_tab.click()
-                await asyncio.sleep(1)
-
-            # 输入账号
-            await self._page.fill('input[placeholder*="手机号"], input[name="username"]', username)
-            await asyncio.sleep(0.5)
-
-            # 输入密码
-            await self._page.fill('input[type="password"]', password)
-            await asyncio.sleep(0.5)
-
-            # 点击登录
-            await self._page.click('button[type="submit"], .login-btn, button:has-text("登录")')
-            await asyncio.sleep(3)
-
-            # 等待登录完成
-            await self._page.wait_for_load_state("networkidle", timeout=15000)
-
-            # [需适配] 验证登录结果
-            current_url = self._page.url
-            return self.BASE_URL in current_url and "login" not in current_url
-
-        except Exception as e:
-            print(f"登录异常: {e}")
-            return False
-
-    async def get_cookies(self) -> list:
-        return await self._context.cookies()
-
-    async def screenshot(self, path: str):
-        await self._page.screenshot(path=path, full_page=False)
-
-    async def get_balance(self) -> dict:
-        """
-        获取账户余额
-        [需适配] 根据聚光实际页面结构调整
-        """
-        try:
-            # 导航到财务页面
-            await self._page.goto(
-                f"{self.BASE_URL}/finance/account",
-                wait_until="networkidle", timeout=20000
-            )
-            await asyncio.sleep(2)
-
-            # [需适配] 余额元素选择器
-            balance_el = self._page.locator(".balance-amount, .account-balance .amount").first
-            balance_text = await balance_el.inner_text()
-            balance = float(balance_text.replace("¥", "").replace(",", "").strip())
-
-            # [需适配] 当日消耗（可能在概览页）
-            daily_cost = None
+    def _setup_intercept(self):
+        async def on_response(response):
+            url = response.url
             try:
-                cost_el = self._page.locator(".today-cost, .daily-consume .value").first
-                if await cost_el.count() > 0:
-                    cost_text = await cost_el.inner_text()
-                    daily_cost = float(cost_text.replace("¥", "").replace(",", "").strip())
+                if "account/balance" in url:
+                    data = await response.json()
+                    if data.get("success"):
+                        d = data.get("data", {})
+                        self._captured["balance"] = {
+                            "balance": d.get("availableBalance", 0) / 100,
+                            "daily_budget": d.get("accountBudget", 0) / 100,
+                            "daily_cost": d.get("dayToSpending", 0) / 100,
+                        }
+                elif "rtb/campaign/list" in url:
+                    data = await response.json()
+                    if data.get("success"):
+                        items = data.get("data", {}).get("list", [])
+                        if items:
+                            print(f"[intercept] 计划list长度: {len(items)}")
+                            print(f"[intercept] 计划原始第一条: {items[0]}")
+                            existing = self._captured.get("plans", [])
+                            ids = {p["plan_id"] for p in existing}
+                            for item in items:
+                                parsed = self._parse_plan(item)
+                                if parsed["plan_id"] not in ids:
+                                    existing.append(parsed)
+                                    ids.add(parsed["plan_id"])
+                            self._captured["plans"] = existing
+                elif "rtb/creative/list" in url:
+                    data = await response.json()
+                    if data.get("success"):
+                        items = data.get("data", {}).get("list", [])
+                        if items:
+                            existing = self._captured.get("notes", [])
+                            ids = {n["note_id"] for n in existing}
+                            for item in items:
+                                parsed = self._parse_creative(item)
+                                if parsed["note_id"] not in ids:
+                                    existing.append(parsed)
+                                    ids.add(parsed["note_id"])
+                            self._captured["notes"] = existing
             except Exception:
                 pass
 
-            return {"balance": balance, "daily_cost": daily_cost}
+        self._page.on("response", on_response)
 
-        except Exception as e:
-            raise Exception(f"获取余额失败: {e}")
-
-    async def get_notes(self) -> list:
-        """
-        获取投放笔记数据
-        [需适配] 根据聚光实际表格结构调整
-        """
-        notes = []
+    async def restore_session(self, cookie_data: str) -> bool:
         try:
+            if cookie_data.strip().startswith("["):
+                cookies = json.loads(cookie_data)
+                await self._context.add_cookies(cookies)
+            else:
+                print("Cookie格式不是JSON，跳过")
+                return False
+            await self._page.goto(self.BASE, wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(3)
+            return await self._is_logged_in()
+        except Exception as e:
+            print(f"Cookie恢复失败: {e}")
+            return False
+
+    async def login_with_password(self, username: str, password: str) -> bool:
+        try:
+            await self._page.goto(self.LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(2)
+            pwd_tab = self._page.locator("text=密码登录").first
+            if await pwd_tab.count() > 0:
+                await pwd_tab.click()
+                await asyncio.sleep(1)
+            await self._page.fill(
+                'input[placeholder*="手机号"], input[placeholder*="邮箱"], input[name="username"]',
+                username
+            )
+            await asyncio.sleep(0.5)
+            await self._page.fill('input[type="password"]', password)
+            await asyncio.sleep(0.5)
+            await self._page.click('.login-btn-modal, button:has-text("登录")')
+            await self._page.wait_for_load_state("domcontentloaded", timeout=60000)
+            await asyncio.sleep(3)
+            return await self._is_logged_in()
+        except Exception as e:
+            print(f"密码登录失败: {e}")
+            return False
+
+    async def _is_logged_in(self) -> bool:
+        try:
+            balance_el = self._page.locator("text=账户余额").first
+            return await balance_el.count() > 0
+        except Exception:
+            return False
+
+    async def get_cookies_json(self) -> str:
+        cookies = await self._context.cookies()
+        return json.dumps(cookies, ensure_ascii=False)
+
+    async def fetch_all(self, tasks: list = None) -> dict:
+        if tasks is None:
+            tasks = ["balance", "plans", "notes"]
+
+        self._captured = {}
+
+        if "balance" in tasks:
+            await self._page.goto(self.BASE, wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(3)
+
+        if "plans" in tasks:
             await self._page.goto(
-                f"{self.BASE_URL}/creative/note",
-                wait_until="networkidle", timeout=20000
+                f"{self.BASE}/aurora/ad/manage/campaign",
+                wait_until="domcontentloaded", timeout=60000
+            )
+            await asyncio.sleep(3)
+
+            # 点标准投tab（JS强制点击，绕过SVG遮挡）
+            std_tab = self._page.locator("text=标准投").first
+            if await std_tab.count() > 0:
+                await std_tab.evaluate("el => el.click()")
+                await asyncio.sleep(2)
+
+            # 点计划tab
+            plan_tab = self._page.locator(
+                ".d-menu-horizontal-icon:has-text('计划'), [class*='menu']:has-text('计划')"
+            ).first
+            if await plan_tab.count() > 0:
+                await plan_tab.evaluate("el => el.click()")
+                await asyncio.sleep(3)
+
+            await self._paginate_plans()
+
+        if "notes" in tasks:
+            await self._page.goto(
+                f"{self.BASE}/aurora/ad/manage/campaign",
+                wait_until="domcontentloaded", timeout=60000
             )
             await asyncio.sleep(2)
 
-            # [需适配] 等待表格加载
-            await self._page.wait_for_selector("table tbody tr, .note-list-item", timeout=10000)
+            creative_tab = self._page.locator(
+                ".d-menu-horizontal-icon:has-text('创意'), [class*='menu']:has-text('创意')"
+            ).first
+            if await creative_tab.count() > 0:
+                await creative_tab.evaluate("el => el.click()")
+                await asyncio.sleep(3)
 
-            rows = await self._page.locator("table tbody tr").all()
-            for row in rows:
-                cells = await row.locator("td").all()
-                if len(cells) < 5:
-                    continue
-                note = {}
-                try:
-                    # [需适配] 根据实际列顺序调整
-                    note["title"] = await cells[0].inner_text()
-                    note["status"] = await cells[1].inner_text()
-                    note["spend"] = _parse_float(await cells[2].inner_text())
-                    note["views"] = _parse_int(await cells[3].inner_text())
-                    note["ctr"] = _parse_float(await cells[4].inner_text())
-                    note["leads"] = _parse_int(await cells[5].inner_text()) if len(cells) > 5 else 0
-                    note["cost_per_lead"] = _parse_float(await cells[6].inner_text()) if len(cells) > 6 else None
-                    notes.append(note)
-                except Exception:
-                    continue
+        return {
+            "balance": self._captured.get("balance", {}),
+            "plans": self._captured.get("plans", []),
+            "notes": self._captured.get("notes", []),
+            "scraped_at": datetime.now().isoformat(),
+        }
 
-        except Exception as e:
-            raise Exception(f"获取笔记数据失败: {e}")
-
-        return notes
-
-    async def get_plans(self) -> list:
-        """
-        获取投放计划数据
-        [需适配] 根据聚光实际页面结构调整
-        """
-        plans = []
-        try:
-            await self._page.goto(
-                f"{self.BASE_URL}/campaign/plan",
-                wait_until="networkidle", timeout=20000
-            )
+    async def _paginate_plans(self):
+        page_num = 1
+        while True:
             await asyncio.sleep(2)
+            next_btn = self._page.locator(
+                ".d-pagination__next:not(.is-disabled), "
+                "button[aria-label='下一页']:not([disabled])"
+            ).first
+            if await next_btn.count() == 0:
+                break
+            is_disabled = await next_btn.get_attribute("disabled")
+            if is_disabled is not None:
+                break
+            await next_btn.click()
+            page_num += 1
+            await asyncio.sleep(2)
+            if page_num > 20:
+                break
 
-            await self._page.wait_for_selector("table tbody tr, .plan-item", timeout=10000)
+    def _parse_plan(self, item: dict) -> dict:
+        agg = item.get("data", {})
+        return {
+            "plan_id": str(item.get("campaignId", "")),
+            "plan_name": item.get("campaignName", ""),
+            "status": str(item.get("campaignFilterState", "")),
+            "audit_status": str(item.get("creativityState", "")),
+            "spend": _f(agg.get("fee", 0)),
+            "impression": _i(agg.get("impression", 0)),
+            "click": _i(agg.get("click", 0)),
+            "ctr": _f(str(agg.get("ctr", "0")).replace("%", "")),
+            "roi": _f(agg.get("roi", 0)),
+            "leads": _i(agg.get("leads", 0)),
+            "cost_per_lead": _f(agg.get("leadsCpl", 0)),
+            "valid_leads": _i(agg.get("validLeads", 0)),
+            "goods_order": _i(agg.get("goodsOrder", 0)),
+            "revenue": _f(agg.get("rgmv", 0)),
+            "message_consult": _i(agg.get("messageConsult", 0)),
+            "raw_data": item,
+        }
 
-            rows = await self._page.locator("table tbody tr").all()
-            for row in rows:
-                cells = await row.locator("td").all()
-                if len(cells) < 4:
-                    continue
-                plan = {}
-                try:
-                    # [需适配] 根据实际列顺序调整
-                    plan["plan_name"] = await cells[0].inner_text()
-                    plan["status"] = await cells[1].inner_text()
-                    plan["budget"] = _parse_float(await cells[2].inner_text())
-                    plan["spend"] = _parse_float(await cells[3].inner_text())
-                    plan["leads"] = _parse_int(await cells[4].inner_text()) if len(cells) > 4 else 0
-                    plan["cost_per_lead"] = _parse_float(await cells[5].inner_text()) if len(cells) > 5 else None
-                    plan["roi"] = _parse_float(await cells[6].inner_text()) if len(cells) > 6 else None
-                    plans.append(plan)
-                except Exception:
-                    continue
-
-        except Exception as e:
-            raise Exception(f"获取计划数据失败: {e}")
-
-        return plans
-
-    async def take_screenshot(self, selector: str = None) -> bytes:
-        """截图，可指定元素或全页"""
-        if selector:
-            el = self._page.locator(selector).first
-            return await el.screenshot()
-        return await self._page.screenshot(full_page=False)
+    def _parse_creative(self, item: dict) -> dict:
+        agg = item.get("aggregationData", {})
+        return {
+            "note_id": str(item.get("noteId") or item.get("creativeId") or item.get("id", "")),
+            "title": item.get("creativeName", "") or item.get("noteName", ""),
+            "status": item.get("creativeStatus", ""),
+            "audit_status": item.get("auditStatus", ""),
+            "spend": _f(agg.get("fee", 0)),
+            "impression": _i(agg.get("impression", 0)),
+            "click": _i(agg.get("click", 0)),
+            "ctr": _f(str(agg.get("ctr", "0")).replace("%", "")),
+            "cpm": _f(agg.get("cpm", 0)),
+            "roi": _f(agg.get("roi", 0)),
+            "leads": _i(agg.get("leads", 0)),
+            "cost_per_lead": _f(agg.get("leadsCpl", 0)),
+            "goods_order": _i(agg.get("goodsOrder", 0)),
+            "revenue": _f(agg.get("rgmv", 0)),
+            "raw_data": item,
+        }
 
 
-def _parse_float(text: str) -> Optional[float]:
+def _f(v) -> float:
     try:
-        return float(text.replace("¥", "").replace(",", "").replace("%", "").strip())
+        return float(str(v).replace(",", "").replace("%", "").strip())
     except Exception:
-        return None
+        return 0.0
 
 
-def _parse_int(text: str) -> int:
+def _i(v) -> int:
     try:
-        t = text.strip().replace(",", "")
-        if "万" in t:
-            return int(float(t.replace("万", "")) * 10000)
-        return int(t)
+        return int(float(str(v).replace(",", "").strip()))
     except Exception:
         return 0
